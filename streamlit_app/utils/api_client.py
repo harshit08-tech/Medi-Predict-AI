@@ -1,69 +1,81 @@
-import requests
-import json
 import os
 import sys
 import time
+import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from config import API_BASE_URL
+from config import DISEASES, MODELS_DIR, SCALERS_DIR, get_feature_names
 
-TIMEOUT = 10
+# Try to import joblib
+try:
+    import joblib
+except ImportError:
+    import pickle as joblib
 
-def check_health():
-    """Check if the API is running."""
-    try:
-        response = requests.get(f"{API_BASE_URL}/health", timeout=TIMEOUT)
-        return response.status_code == 200
-    except requests.exceptions.RequestException:
-        return False
+# In-memory cache
+_models = {}
+_scalers = {}
 
-def get_diseases():
-    """Get list of supported diseases."""
-    try:
-        response = requests.get(f"{API_BASE_URL}/diseases", timeout=TIMEOUT)
-        if response.status_code == 200:
-            return response.json()
-        return None
-    except requests.exceptions.RequestException:
-        return None
 
-def get_model_info():
-    """Get info about loaded models."""
-    try:
-        response = requests.get(f"{API_BASE_URL}/models/info", timeout=TIMEOUT)
-        if response.status_code == 200:
-            return response.json()
+def _load_model(disease_key):
+    """Load trained model from disk."""
+    if disease_key in _models:
+        return _models[disease_key]
+    model_path = os.path.join(MODELS_DIR, DISEASES[disease_key]['model_file'])
+    if not os.path.exists(model_path):
         return None
-    except requests.exceptions.RequestException:
+    model = joblib.load(model_path)
+    _models[disease_key] = model
+    return model
+
+
+def _load_scaler(disease_key):
+    """Load fitted scaler from disk."""
+    if disease_key in _scalers:
+        return _scalers[disease_key]
+    scaler_path = os.path.join(SCALERS_DIR, DISEASES[disease_key]['scaler_file'])
+    if not os.path.exists(scaler_path):
         return None
+    scaler = joblib.load(scaler_path)
+    _scalers[disease_key] = scaler
+    return scaler
+
 
 def predict_disease(disease_key, input_data):
-    """Make a prediction for a specific disease."""
+    """Make a prediction by loading model directly - no API needed."""
     try:
-        headers = {'Content-Type': 'application/json'}
-        
-        # Add a slight delay for realistic UX animation
-        time.sleep(1.0)
-        
-        response = requests.post(
-            f"{API_BASE_URL}/predict/{disease_key}", 
-            headers=headers,
-            json=input_data,
-            timeout=TIMEOUT
-        )
-        
-        if response.status_code == 200:
-            return response.json()
-        elif response.status_code == 404:
-            return {"error": f"Model for {disease_key} not found. Please train the model first."}
-        elif response.status_code == 400:
-            return {"error": f"Invalid input data: {response.text}"}
+        time.sleep(0.8)
+
+        model = _load_model(disease_key)
+        if model is None:
+            return {"error": f"Model file not found for {disease_key}. Make sure the .pkl files are in the models/ folder."}
+
+        scaler = _load_scaler(disease_key)
+        if scaler is None:
+            return {"error": f"Scaler file not found for {disease_key}. Make sure the .pkl files are in the models/scalers/ folder."}
+
+        feature_names = get_feature_names(disease_key)
+        features = []
+        for f in feature_names:
+            if f in input_data:
+                features.append(float(input_data[f]))
+            else:
+                features.append(0.0)
+
+        features_array = np.array([features])
+        scaled_features = scaler.transform(features_array)
+        prediction = int(model.predict(scaled_features)[0])
+
+        if hasattr(model, "predict_proba"):
+            probabilities = model.predict_proba(scaled_features)[0]
+            confidence = float(probabilities[prediction])
         else:
-            return {"error": f"API Error ({response.status_code}): {response.text}"}
-            
-    except requests.exceptions.ConnectionError:
-        return {"error": "Connection to the API failed. Please ensure the backend server is running."}
-    except requests.exceptions.Timeout:
-        return {"error": "The request timed out. The server might be overloaded."}
+            confidence = 1.0
+
+        return {
+            "prediction": prediction,
+            "confidence": confidence,
+        }
+
     except Exception as e:
-        return {"error": f"An unexpected error occurred: {str(e)}"}
+        return {"error": f"Prediction failed: {str(e)}"}
