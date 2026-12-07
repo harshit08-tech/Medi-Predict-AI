@@ -94,11 +94,9 @@ MediPredict AI Platform
 
 ---
 
-## 👨‍💻 Team
+## AUTHOR
 
-*   **Harshit** - ML Engineer & Team Lead
-*   **Shorya** - Backend Developer & Data Analyst
-*   **Tanisha** - Frontend Developer & UI/UX Designer
+*   **Harshit Kabra** 
 
 ---
 
